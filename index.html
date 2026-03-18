@@ -149,13 +149,57 @@
     padding: 28px;
     margin-bottom: 32px;
     display: grid;
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: 1fr 1fr 1fr 1fr;
     gap: 24px;
   }
 
-  @media (max-width: 640px) {
-    .controls { grid-template-columns: 1fr; }
+  @media (max-width: 760px) { .controls { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 480px) { .controls { grid-template-columns: 1fr; } }
+
+  .target-size-wrap {
+    display: flex;
+    gap: 6px;
+    align-items: center;
   }
+
+  .target-size-wrap input[type=number] {
+    width: 70px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    padding: 6px 8px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+
+  .target-size-wrap input[type=number]:focus { border-color: var(--accent); }
+
+  .unit-select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 6px 8px;
+    outline: none;
+    cursor: pointer;
+    transition: border-color 0.15s;
+  }
+
+  .unit-select:focus { border-color: var(--accent); }
+
+  .target-hint {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.58rem;
+    color: var(--muted);
+    margin-top: 6px;
+    line-height: 1.4;
+  }
+
+  .target-hint.warn { color: #f59e0b; }
 
   .ctrl-group label {
     display: block;
@@ -547,6 +591,18 @@
         <button class="lock-btn locked" id="lockBtn" title="Lock aspect ratio">🔒</button>
       </div>
     </div>
+    <div class="ctrl-group">
+      <label>Target File Size</label>
+      <div class="target-size-wrap">
+        <input type="number" id="targetSizeVal" placeholder="e.g. 200" min="1">
+        <select class="unit-select" id="targetSizeUnit">
+          <option value="kb">KB</option>
+          <option value="mb">MB</option>
+          <option value="b">B</option>
+        </select>
+      </div>
+      <div class="target-hint" id="targetHint">Leave blank to skip. Uses binary search on quality. PNG not supported.</div>
+    </div>
   </div>
 
   <!-- Progress -->
@@ -589,6 +645,9 @@
   const resW = document.getElementById('resW');
   const resH = document.getElementById('resH');
   const lockBtn = document.getElementById('lockBtn');
+  const targetSizeVal = document.getElementById('targetSizeVal');
+  const targetSizeUnit = document.getElementById('targetSizeUnit');
+  const targetHint = document.getElementById('targetHint');
 
   let files = [];
   let convertedBlobs = {};
@@ -601,12 +660,33 @@
     qualityVal.textContent = qualitySlider.value + '%';
   });
 
+  // Target size hint
+  function updateTargetHint() {
+    const v = parseFloat(targetSizeVal.value);
+    const unit = targetSizeUnit.value;
+    if (selectedFormat === 'image/png') {
+      targetHint.textContent = '⚠ PNG uses lossless compression — exact size targeting not supported.';
+      targetHint.className = 'target-hint warn';
+    } else if (v) {
+      const bytes = unit === 'mb' ? v * 1024 * 1024 : unit === 'kb' ? v * 1024 : v;
+      targetHint.textContent = `Target: ${formatSize(bytes)} — quality auto-adjusted.`;
+      targetHint.className = 'target-hint';
+    } else {
+      targetHint.textContent = 'Leave blank to skip. Uses binary search on quality. PNG not supported.';
+      targetHint.className = 'target-hint';
+    }
+  }
+
+  targetSizeVal.addEventListener('input', updateTargetHint);
+  targetSizeUnit.addEventListener('change', updateTargetHint);
+
   // Format selector
   document.querySelectorAll('.fmt-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('.fmt-btn').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       selectedFormat = btn.dataset.fmt;
+      updateTargetHint();
     });
   });
 
@@ -741,15 +821,29 @@
     return { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }[fmt] || 'png';
   }
 
-  async function convertFile(file) {
-    return new Promise((resolve, reject) => {
-      const badge = document.getElementById('status-' + sanitizeId(file.name));
-      if (badge) { badge.className = 'status-badge converting'; badge.textContent = 'CONVERTING…'; }
+  function getTargetBytes() {
+    const v = parseFloat(targetSizeVal.value);
+    if (!v || isNaN(v)) return null;
+    const unit = targetSizeUnit.value;
+    return unit === 'mb' ? v * 1024 * 1024 : unit === 'kb' ? v * 1024 : v;
+  }
 
+  function blobFromCanvas(canvas, format, quality) {
+    return new Promise((res, rej) => {
+      canvas.toBlob(blob => blob ? res(blob) : rej('toBlob failed'), format, quality);
+    });
+  }
+
+  async function convertFile(file) {
+    const badge = document.getElementById('status-' + sanitizeId(file.name));
+    if (badge) { badge.className = 'status-badge converting'; badge.textContent = 'CONVERTING…'; }
+
+    return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = (e) => {
+      reader.onload = async (e) => {
         const img = new Image();
-        img.onload = () => {
+        img.onerror = () => reject('Failed to load image');
+        img.onload = async () => {
           const canvas = document.createElement('canvas');
           let w = img.width, h = img.height;
 
@@ -764,55 +858,72 @@
           canvas.height = h;
           const ctx = canvas.getContext('2d');
 
-          // White bg for JPEG
           if (selectedFormat === 'image/jpeg') {
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, w, h);
           }
-
           ctx.drawImage(img, 0, 0, w, h);
 
-          const quality = selectedFormat === 'image/png' ? 1 : parseInt(qualitySlider.value) / 100;
-          canvas.toBlob(blob => {
-            if (!blob) { reject('Conversion failed'); return; }
-            convertedBlobs[file.name] = { blob, ext: getExtension(selectedFormat) };
-            if (badge) { badge.className = 'status-badge ready'; badge.textContent = '✓ DONE'; }
+          let blob;
+          const targetBytes = getTargetBytes();
 
-            // Show size comparison
-            const sid = sanitizeId(file.name);
-            const compareEl = document.getElementById('sizecompare-' + sid);
-            const afterEl = document.getElementById('sz-after-' + sid);
-            const diffEl = document.getElementById('sz-diff-' + sid);
-            if (compareEl && afterEl && diffEl) {
-              const newSize = blob.size;
-              const oldSize = file.size;
-              afterEl.textContent = formatSize(newSize);
-              const diff = newSize - oldSize;
-              const pct = ((Math.abs(diff) / oldSize) * 100).toFixed(1);
-              if (diff < 0) {
-                diffEl.textContent = `▼ ${pct}% smaller`;
-                diffEl.className = 'size-diff smaller';
-              } else if (diff > 0) {
-                diffEl.textContent = `▲ ${pct}% larger`;
-                diffEl.className = 'size-diff larger';
+          if (targetBytes && selectedFormat !== 'image/png') {
+            // Binary search for quality that hits target size
+            let lo = 0.01, hi = 1.0, best = null;
+            for (let iter = 0; iter < 14; iter++) {
+              const mid = (lo + hi) / 2;
+              const candidate = await blobFromCanvas(canvas, selectedFormat, mid);
+              if (candidate.size <= targetBytes) {
+                best = candidate;
+                lo = mid;
               } else {
-                diffEl.textContent = `= no change`;
-                diffEl.className = 'size-diff same';
+                hi = mid;
               }
-              compareEl.classList.add('visible');
+              if (hi - lo < 0.005) break;
             }
+            // If even max quality is smaller, just use that
+            if (!best) best = await blobFromCanvas(canvas, selectedFormat, 0.01);
+            blob = best;
+          } else {
+            const quality = selectedFormat === 'image/png' ? 1 : parseInt(qualitySlider.value) / 100;
+            blob = await blobFromCanvas(canvas, selectedFormat, quality);
+          }
 
-            // Update preview with converted image
-            const cardImg = document.querySelector('#card-' + sanitizeId(file.name) + ' .preview');
-            if (cardImg) {
-              const newUrl = URL.createObjectURL(blob);
-              cardImg.src = newUrl;
+          if (!blob) { reject('Conversion failed'); return; }
+
+          convertedBlobs[file.name] = { blob, ext: getExtension(selectedFormat) };
+          if (badge) { badge.className = 'status-badge ready'; badge.textContent = '✓ DONE'; }
+
+          // Show size comparison
+          const sid = sanitizeId(file.name);
+          const compareEl = document.getElementById('sizecompare-' + sid);
+          const afterEl = document.getElementById('sz-after-' + sid);
+          const diffEl = document.getElementById('sz-diff-' + sid);
+          if (compareEl && afterEl && diffEl) {
+            const newSize = blob.size;
+            const oldSize = file.size;
+            afterEl.textContent = formatSize(newSize);
+            const diff = newSize - oldSize;
+            const pct = ((Math.abs(diff) / oldSize) * 100).toFixed(1);
+            if (diff < 0) {
+              diffEl.textContent = `▼ ${pct}% smaller`;
+              diffEl.className = 'size-diff smaller';
+            } else if (diff > 0) {
+              diffEl.textContent = `▲ ${pct}% larger`;
+              diffEl.className = 'size-diff larger';
+            } else {
+              diffEl.textContent = `= no change`;
+              diffEl.className = 'size-diff same';
             }
+            compareEl.classList.add('visible');
+          }
 
-            resolve();
-          }, selectedFormat, quality);
+          // Update preview
+          const cardImg = document.querySelector('#card-' + sanitizeId(file.name) + ' .preview');
+          if (cardImg) cardImg.src = URL.createObjectURL(blob);
+
+          resolve();
         };
-        img.onerror = () => reject('Failed to load image');
         img.src = e.target.result;
       };
       reader.onerror = () => reject('Failed to read file');
