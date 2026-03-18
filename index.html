@@ -334,6 +334,42 @@
     color: var(--muted);
   }
 
+  .file-card .size-compare {
+    margin-top: 6px;
+    display: none;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.6rem;
+    border-top: 1px solid var(--border);
+    padding-top: 6px;
+  }
+
+  .file-card .size-compare.visible { display: block; }
+
+  .size-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 3px;
+  }
+
+  .size-label { color: var(--muted); }
+  .size-val { color: var(--text); font-weight: 600; }
+
+  .size-diff {
+    display: inline-block;
+    padding: 2px 6px;
+    font-size: 0.55rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    margin-top: 4px;
+    width: 100%;
+    text-align: center;
+  }
+
+  .size-diff.smaller { background: rgba(34,197,94,0.15); color: var(--success); }
+  .size-diff.larger  { background: rgba(239,68,68,0.15);  color: var(--danger); }
+  .size-diff.same    { background: rgba(102,102,102,0.15); color: var(--muted); }
+
   .file-card .remove-btn {
     position: absolute;
     top: 6px;
@@ -648,7 +684,14 @@
 
     const info = document.createElement('div');
     info.className = 'file-info';
-    info.innerHTML = `<div class="fname">${file.name}</div><div class="fmeta">${formatSize(file.size)}</div>`;
+    info.innerHTML = `
+      <div class="fname">${file.name}</div>
+      <div class="fmeta">${formatSize(file.size)}</div>
+      <div class="size-compare" id="sizecompare-${sanitizeId(file.name)}">
+        <div class="size-row"><span class="size-label">BEFORE</span><span class="size-val" id="sz-before-${sanitizeId(file.name)}">${formatSize(file.size)}</span></div>
+        <div class="size-row"><span class="size-label">AFTER</span><span class="size-val" id="sz-after-${sanitizeId(file.name)}">—</span></div>
+        <div class="size-diff" id="sz-diff-${sanitizeId(file.name)}"></div>
+      </div>`;
 
     const removeBtn = document.createElement('button');
     removeBtn.className = 'remove-btn';
@@ -734,6 +777,30 @@
             if (!blob) { reject('Conversion failed'); return; }
             convertedBlobs[file.name] = { blob, ext: getExtension(selectedFormat) };
             if (badge) { badge.className = 'status-badge ready'; badge.textContent = '✓ DONE'; }
+
+            // Show size comparison
+            const sid = sanitizeId(file.name);
+            const compareEl = document.getElementById('sizecompare-' + sid);
+            const afterEl = document.getElementById('sz-after-' + sid);
+            const diffEl = document.getElementById('sz-diff-' + sid);
+            if (compareEl && afterEl && diffEl) {
+              const newSize = blob.size;
+              const oldSize = file.size;
+              afterEl.textContent = formatSize(newSize);
+              const diff = newSize - oldSize;
+              const pct = ((Math.abs(diff) / oldSize) * 100).toFixed(1);
+              if (diff < 0) {
+                diffEl.textContent = `▼ ${pct}% smaller`;
+                diffEl.className = 'size-diff smaller';
+              } else if (diff > 0) {
+                diffEl.textContent = `▲ ${pct}% larger`;
+                diffEl.className = 'size-diff larger';
+              } else {
+                diffEl.textContent = `= no change`;
+                diffEl.className = 'size-diff same';
+              }
+              compareEl.classList.add('visible');
+            }
 
             // Update preview with converted image
             const cardImg = document.querySelector('#card-' + sanitizeId(file.name) + ' .preview');
